@@ -1,0 +1,6 @@
+{
+  "name": "NEXORA — Corporate Website & Business Management ERP",
+  "description": "Premium international IT corporate website for NEXORA (Islamabad, Pakistan) integrated with a complete Accounting, CRM, Project Management, Invoicing, Ledger, and Website CMS ERP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
