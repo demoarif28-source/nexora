@@ -74,6 +74,7 @@ const REPORT_LIST: Array<{ id: ReportKey; label: string }> = [
 const MODULE_LABELS: Array<{ key: ModuleKey; label: string }> = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'orders', label: 'Website Orders' },
+  { key: 'jobs', label: 'Jobs & $1 Passes' },
   { key: 'customers', label: 'Customers' },
   { key: 'projects', label: 'Projects' },
   { key: 'income', label: 'Income' },

@@ -24,6 +24,7 @@ const PATH_TO_NAV_KEY: Record<string, TranslationKey> = {
   '/': 'navHome',
   '/about': 'navAbout',
   '/services': 'navServices',
+  '/jobs': 'navJobs',
   '/order': 'navOrder',
   '/portfolio': 'navPortfolio',
   '/blog': 'navBlog',
@@ -67,13 +68,22 @@ export const PublicHeader: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
-  const configuredMenus = (settings.navMenus || []).filter((m) => m.visible !== false);
+  const rawNav = settings.navMenus || [];
+  const jobsExplicitlyHidden = rawNav.some((m) => m.path === '/jobs' && m.visible === false);
+  const configuredMenus = rawNav.filter((m) => m.visible !== false);
   const baseLinks = configuredMenus.length
-    ? configuredMenus
+    ? configuredMenus.some((m) => m.path === '/jobs') || jobsExplicitlyHidden
+      ? configuredMenus
+      : [
+          ...configuredMenus.slice(0, 3),
+          { label: 'Remote Jobs', path: '/jobs', visible: true },
+          ...configuredMenus.slice(3),
+        ]
     : [
         { label: 'Home', path: '/', visible: true },
         { label: 'About Us', path: '/about', visible: true },
         { label: 'Services', path: '/services', visible: true },
+        { label: 'Remote Jobs', path: '/jobs', visible: true },
         { label: 'Book Order', path: '/order', visible: true },
         { label: 'Portfolio', path: '/portfolio', visible: true },
         { label: 'Blog', path: '/blog', visible: true },
@@ -129,7 +139,7 @@ export const PublicHeader: React.FC<HeaderProps> = ({
         </a>
 
         {/* Center Navigation */}
-        <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-4 xl:gap-6">
+        <nav aria-label="Main navigation" className="hidden lg:flex items-center gap-3 xl:gap-5">
           {topLinks.map((item) => {
             const active = currentPath === item.path;
             return (
@@ -424,6 +434,11 @@ export const PublicFooter: React.FC<FooterProps> = ({
               <li>
                 <a href="/services" onClick={(e) => go(e, '/services')} className="hover:text-[#F2B94B]">
                   {t(lang, 'navServices')}
+                </a>
+              </li>
+              <li>
+                <a href="/jobs" onClick={(e) => go(e, '/jobs')} className="hover:text-[#F2B94B]">
+                  {t(lang, 'navJobs')}
                 </a>
               </li>
               <li>

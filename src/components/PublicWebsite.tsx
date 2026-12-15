@@ -17,6 +17,7 @@ import {
   Globe,
   Headphones,
   Image as ImageIcon,
+  Inbox,
   Layers,
   LayoutTemplate,
   LogOut,
@@ -45,9 +46,11 @@ import { DEFAULT_SITE_SETTINGS } from '../data/defaults';
 import type {
   BlogPost,
   ClientProfile,
+  JobProposal,
   Language,
   OrderPricingModel,
   PortfolioProject,
+  RemoteJob,
   ServiceItem,
   ServiceOrder,
   SiteSettings,
@@ -58,9 +61,16 @@ import { formatUSD, getEffectiveHourlyRate } from '../utils/accounting';
 import { compressImageToDataUrl } from '../utils/exporters';
 import { isRtlLanguage, t } from '../utils/i18n';
 import { DEFAULT_SERVICES } from '../data/defaults';
-import { fetchClientOrders, submitPublicLead } from '../services/erpService';
+import {
+  fetchClientOrders,
+  fetchPublicRemoteJobs,
+  fetchUserRelatedProposals,
+  submitPublicLead,
+} from '../services/erpService';
 import { Hero3DCanvas } from './Hero3DCanvas';
+import { ProposalInbox } from './ProposalInbox';
 import { NexoraEmblem, PublicFooter, PublicHeader, type AuthHeaderSummary } from './PublicHeaderFooter';
+import { PublicJobsBoard } from './PublicJobsBoard';
 import { PublicOrderSection } from './PublicOrderSection';
 import { WorkroomWorkspace } from './WorkroomWorkspace';
 
@@ -180,10 +190,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   const [portalCompany, setPortalCompany] = useState('');
   const [portalSaving, setPortalSaving] = useState(false);
   const [portalNotice, setPortalNotice] = useState<string | null>(null);
-  const [portalTab, setPortalTab] = useState<'workroom' | 'profile'>('workroom');
+  const [portalTab, setPortalTab] = useState<'workroom' | 'inbox' | 'profile'>('workroom');
   const [clientOrders, setClientOrders] = useState<ServiceOrder[]>([]);
   const [loadingClientOrders, setLoadingClientOrders] = useState(false);
   const [selectedClientOrderId, setSelectedClientOrderId] = useState<string>('');
+  const [portalProposals, setPortalProposals] = useState<JobProposal[]>([]);
+  const [portalJobs, setPortalJobs] = useState<RemoteJob[]>([]);
+  const [loadingPortalInbox, setLoadingPortalInbox] = useState(false);
 
   useEffect(() => {
     if (clientProfile) {
@@ -194,24 +207,40 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
   }, [clientProfile]);
 
   useEffect(() => {
-    if (currentPath !== '/portal' || !authSummary?.signedIn) return;
+    if (currentPath === '/inbox') {
+      setPortalTab('inbox');
+    }
+  }, [currentPath]);
+
+  useEffect(() => {
+    if ((currentPath !== '/portal' && currentPath !== '/inbox') || !authSummary?.signedIn) return;
     const uid = clientProfile?.uid || staffProfile?.uid || '';
     const email = clientProfile?.email || staffProfile?.email || '';
     if (!uid && !email) return;
 
     let cancelled = false;
     setLoadingClientOrders(true);
-    void fetchClientOrders(uid, email)
-      .then((orders) => {
+    setLoadingPortalInbox(true);
+    void Promise.all([
+      fetchClientOrders(uid, email),
+      uid ? fetchUserRelatedProposals(uid) : Promise.resolve([]),
+      fetchPublicRemoteJobs(),
+    ])
+      .then(([orders, props, jobs]) => {
         if (cancelled) return;
         setClientOrders(orders);
+        setPortalProposals(props);
+        setPortalJobs(jobs);
         if (orders.length > 0 && !orders.some((o) => o.id === selectedClientOrderId)) {
           const hourly = orders.find((o) => o.pricingModel === 'Hourly');
           setSelectedClientOrderId((hourly || orders[0]).id);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingClientOrders(false);
+        if (!cancelled) {
+          setLoadingClientOrders(false);
+          setLoadingPortalInbox(false);
+        }
       });
 
     return () => {
@@ -1855,8 +1884,21 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
           </section>
         )}
 
-        {/* CLIENT ACCOUNT PORTAL & WORKROOM PAGE */}
-        {currentPath === '/portal' && (
+        {/* REMOTE JOBS MARKETPLACE & $1 PASS PAGE */}
+        {currentPath === '/jobs' && (
+          <PublicJobsBoard
+            settings={settings}
+            clientProfile={clientProfile}
+            staffProfile={staffProfile}
+            currentUid={clientProfile?.uid || staffProfile?.uid || ''}
+            currentEmail={clientProfile?.email || staffProfile?.email || ''}
+            currentName={authSummary?.displayName || ''}
+            onNavigate={onNavigate}
+          />
+        )}
+
+        {/* CLIENT ACCOUNT PORTAL, INBOX & WORKROOM PAGE */}
+        {(currentPath === '/portal' || currentPath === '/inbox') && (
           <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8 space-y-6">
             {!authSummary?.signedIn ? (
               <div className="mx-auto max-w-4xl rounded-2xl border border-slate-200 bg-white p-8 sm:p-10 shadow-sm space-y-6">
@@ -1940,6 +1982,13 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => onNavigate('/jobs')}
+                      className="rounded-md border border-white/25 bg-white/10 px-4 py-2 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
+                    >
+                      Remote Jobs ($1 Pass)
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         setAppliedPromoCode(promoConfig.discountCode || 'XMAS10');
                         onNavigate('/order');
@@ -1961,7 +2010,7 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   </div>
                 </div>
 
-                {/* Portal Tabs: Workroom & Screenshots vs Account Profile */}
+                {/* Portal Tabs: Workroom & Screenshots vs Inbox & Interviews vs Account Profile */}
                 <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
                   <button
                     type="button"
@@ -1974,6 +2023,21 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                   >
                     <Camera className="w-3.5 h-3.5 text-[#F2B94B]" />
                     Workroom, Hours & Chat ({clientOrders.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortalTab('inbox')}
+                    className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-bold cursor-pointer ${
+                      portalTab === 'inbox'
+                        ? 'bg-[#6A102E] text-white'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Inbox className="w-3.5 h-3.5 text-[#F2B94B]" />
+                    Inbox &amp; Interviews ({portalProposals.length})
+                    {portalProposals.some((p) => p.status === 'Interviewing') && (
+                      <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                    )}
                   </button>
                   {clientProfile && onUpdateClientProfile && (
                     <button
@@ -1990,6 +2054,42 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                     </button>
                   )}
                 </div>
+
+                {portalTab === 'inbox' && (
+                  <div className="space-y-4">
+                    {loadingPortalInbox ? (
+                      <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+                        Loading proposal &amp; interview inbox...
+                      </div>
+                    ) : (
+                      <ProposalInbox
+                        proposals={portalProposals}
+                        jobs={portalJobs}
+                        settings={settings}
+                        currentUid={clientProfile?.uid || staffProfile?.uid || ''}
+                        currentName={authSummary.displayName || clientProfile?.displayName || 'Client'}
+                        currentEmail={clientProfile?.email || staffProfile?.email || ''}
+                        viewerMode="portal"
+                        onProposalUpdated={(updated) => {
+                          setPortalProposals((prev) =>
+                            prev.map((item) => (item.id === updated.id ? updated : item)),
+                          );
+                        }}
+                        onHiredWorkroom={(orderId, orderCode) => {
+                          const uid = clientProfile?.uid || staffProfile?.uid || '';
+                          const email = clientProfile?.email || staffProfile?.email || '';
+                          setPortalNotice(`Hired! Workroom ${orderCode} is now active.`);
+                          void fetchClientOrders(uid, email).then((orders) => {
+                            setClientOrders(orders);
+                            setSelectedClientOrderId(orderId);
+                            setPortalTab('workroom');
+                          });
+                        }}
+                        onNavigate={onNavigate}
+                      />
+                    )}
+                  </div>
+                )}
 
                 {portalTab === 'workroom' && (
                   <div className="space-y-5">
@@ -2083,14 +2183,36 @@ export const PublicWebsite: React.FC<PublicWebsiteProps> = ({
                           const activeOrder =
                             clientOrders.find((o) => o.id === selectedClientOrderId) || clientOrders[0];
                           if (!activeOrder) return null;
+                          const uid = clientProfile?.uid || staffProfile?.uid || '';
+                          const isAssignedFreelancer =
+                            Boolean(uid) &&
+                            activeOrder.freelancerUid === uid &&
+                            activeOrder.clientUid !== uid;
                           return (
-                            <WorkroomWorkspace
-                              order={activeOrder}
-                              viewerRole="client"
-                              currentUid={clientProfile?.uid || staffProfile?.uid || ''}
-                              currentName={authSummary.displayName || activeOrder.customerName}
-                              currentEmail={clientProfile?.email || staffProfile?.email || ''}
-                            />
+                            <div className="space-y-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs">
+                                <span className="font-semibold text-slate-700">
+                                  Active Role:{' '}
+                                  <strong className="text-[#6A102E]">
+                                    {isAssignedFreelancer
+                                      ? 'Hired Remote Freelancer (Timer, Auto-Screenshots & Chat Enabled)'
+                                      : 'Client Workroom (Review Screenshots, Approve Hours & Chat)'}
+                                  </strong>
+                                </span>
+                                {activeOrder.jobId && (
+                                  <span className="rounded bg-[#F2B94B]/20 px-2 py-0.5 font-mono text-[11px] font-bold text-[#6A102E]">
+                                    Remote Job Contract
+                                  </span>
+                                )}
+                              </div>
+                              <WorkroomWorkspace
+                                order={activeOrder}
+                                viewerRole={isAssignedFreelancer ? 'freelancer' : 'client'}
+                                currentUid={uid}
+                                currentName={authSummary.displayName || activeOrder.customerName}
+                                currentEmail={clientProfile?.email || staffProfile?.email || ''}
+                              />
+                            </div>
                           );
                         })()}
                       </>

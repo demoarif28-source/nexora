@@ -20,6 +20,7 @@ export type ModuleKey =
   | 'dashboard'
   | 'orders'
   | 'workrooms'
+  | 'jobs'
   | 'leads'
   | 'customers'
   | 'projects'
@@ -200,6 +201,7 @@ export interface SiteSettings {
   cryptoWalletAddress?: string;
   cryptoNetworks?: string[];
   orderInstructions?: string;
+  requireInterviewBeforeHire?: boolean;
   updatedAt?: unknown;
 }
 
@@ -327,6 +329,11 @@ export interface ServiceOrder {
   convertedCustomerId?: string;
   convertedProjectId?: string;
   convertedInvoiceId?: string;
+  jobId?: string;
+  proposalId?: string;
+  freelancerUid?: string;
+  freelancerName?: string;
+  freelancerEmail?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -361,7 +368,7 @@ export interface WorkroomMessage {
   orderId: string;
   senderUid: string;
   senderName: string;
-  senderRole: 'admin' | 'client';
+  senderRole: 'admin' | 'client' | 'freelancer';
   messageType: 'text' | 'worklog' | 'attachment';
   text: string;
   attachmentUrl?: string;
@@ -371,6 +378,109 @@ export interface WorkroomMessage {
   hourlyRate?: number;
   billableAmount?: number;
   activityPercent?: number;
+  createdAtMs: number;
+  createdAt?: unknown;
+}
+
+export type JobStatus = 'Open' | 'In Progress' | 'Closed';
+export type JobExperienceLevel = 'Entry' | 'Intermediate' | 'Expert';
+
+export interface RemoteJob {
+  id: string;
+  jobCode: string;
+  posterUid: string;
+  posterName: string;
+  posterEmail?: string;
+  companyName?: string;
+  title: string;
+  category: string;
+  pricingModel: OrderPricingModel;
+  budgetUsd: number;
+  hourlyRate: number;
+  estimatedHours: number;
+  timeline: string;
+  experienceLevel: JobExperienceLevel;
+  skills: string[];
+  description: string;
+  status: JobStatus;
+  featured: boolean;
+  published: boolean;
+  proposalCount: number;
+  hiredProposalId?: string;
+  hiredFreelancerUid?: string;
+  hiredOrderId?: string;
+  createdAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FreelancerPassStatus = 'Pending Verification' | 'Active' | 'Rejected';
+
+export interface FreelancerPass {
+  id: string;
+  uid: string;
+  email: string;
+  displayName: string;
+  feeUsd: number;
+  paymentMethod: PaymentMethod;
+  cryptoNetwork: string;
+  walletAddress: string;
+  txHash: string;
+  proofImageName?: string;
+  proofImageDataUrl?: string;
+  status: FreelancerPassStatus;
+  unlimitedProposals: boolean;
+  adminNote?: string;
+  createdAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type ProposalStatus =
+  | 'Submitted'
+  | 'Shortlisted'
+  | 'Interviewing'
+  | 'Hired'
+  | 'Rejected'
+  | 'Withdrawn';
+
+export interface JobProposal {
+  id: string;
+  proposalCode: string;
+  jobId: string;
+  jobCode: string;
+  jobTitle: string;
+  jobOwnerUid: string;
+  freelancerUid: string;
+  freelancerName: string;
+  freelancerEmail: string;
+  pricingModel: OrderPricingModel;
+  proposedRateUsd: number;
+  estimatedHours: number;
+  totalBidUsd: number;
+  deliveryDays: number;
+  coverLetter: string;
+  portfolioUrl?: string;
+  status: ProposalStatus;
+  hiredOrderId?: string;
+  clientNote?: string;
+  interviewStartedAtMs?: number;
+  lastMessageText?: string;
+  lastMessageAtMs?: number;
+  createdAtMs: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ProposalMessage {
+  id: string;
+  proposalId: string;
+  jobId: string;
+  senderUid: string;
+  senderName: string;
+  senderRole: 'client' | 'freelancer' | 'admin';
+  messageType: 'text' | 'system' | 'interview_invite';
+  text: string;
   createdAtMs: number;
   createdAt?: unknown;
 }

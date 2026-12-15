@@ -49,7 +49,7 @@ import {
 
 interface WorkroomWorkspaceProps {
   order: ServiceOrder;
-  viewerRole: 'admin' | 'client';
+  viewerRole: 'admin' | 'client' | 'freelancer';
   currentUid: string;
   currentName: string;
   currentEmail?: string;
@@ -400,6 +400,7 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
           displayName: cfg.currentName || 'NEXORA Team',
         },
         order: cfg.order,
+        senderRole: viewerRole === 'freelancer' ? 'freelancer' : 'admin',
         workerName: cfg.workerName,
         workerRole: cfg.workerRole,
         workDate: cfg.workDate,
@@ -554,6 +555,7 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
       await logWorkDiarySession({
         actor,
         order,
+        senderRole: viewerRole === 'freelancer' ? 'freelancer' : 'admin',
         workerName,
         workerRole,
         workDate,
@@ -780,8 +782,8 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* LEFT: Work Diary + Logger */}
         <div className="xl:col-span-7 space-y-6">
-          {/* Admin / Worker Work Tracker & Screenshot Uploader */}
-          {viewerRole === 'admin' && (
+          {/* Admin / Hired Freelancer Work Tracker & Screenshot Uploader */}
+          {(viewerRole === 'admin' || viewerRole === 'freelancer') && (
             <form
               onSubmit={handleSubmitWorkLog}
               onPaste={(e) => handlePasteImage(e, 'diary')}
@@ -1173,9 +1175,9 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
                   No work diary snapshots logged yet
                 </div>
                 <p className="text-xs text-slate-500 max-w-md mx-auto">
-                  {viewerRole === 'admin'
-                    ? 'Use the session logger above to record worked hours and attach a screenshot proof for the customer.'
-                    : 'Once our designer or developer starts working on your order, timestamped screenshots and logged hours will appear here live.'}
+                  {viewerRole === 'admin' || viewerRole === 'freelancer'
+                    ? 'Use the live timer, auto-screenshot tracker, or session logger above to record worked hours and attach screenshot proof.'
+                    : 'Once the assigned specialist or team starts working on your order, timestamped screenshots and logged hours will appear here live.'}
                 </p>
               </div>
             ) : (
@@ -1314,13 +1316,15 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
                             <span className="font-mono text-[11px] font-semibold text-[#6A102E]">
                               {formatHoursHuman(log.hoursWorked)}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => void deleteWorkLogEntry(actor, order.id, log.id)}
-                              className="inline-flex items-center gap-1 text-[11px] text-rose-600 hover:underline cursor-pointer"
-                            >
-                              <Trash2 className="w-3 h-3" /> Remove
-                            </button>
+                            {viewerRole === 'admin' && (
+                              <button
+                                type="button"
+                                onClick={() => void deleteWorkLogEntry(actor, order.id, log.id)}
+                                className="inline-flex items-center gap-1 text-[11px] text-rose-600 hover:underline cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" /> Remove
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -1371,9 +1375,7 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
               </div>
             ) : (
               messages.map((msg) => {
-                const isMine =
-                  (viewerRole === 'admin' && msg.senderRole === 'admin') ||
-                  (viewerRole === 'client' && msg.senderRole === 'client');
+                const isMine = viewerRole === msg.senderRole;
 
                 if (msg.messageType === 'worklog') {
                   return (
@@ -1445,7 +1447,7 @@ export const WorkroomWorkspace: React.FC<WorkroomWorkspaceProps> = ({
                         }`}
                       >
                         <span className="font-bold">
-                          {msg.senderName} ({msg.senderRole === 'admin' ? 'NEXORA' : 'Client'})
+                          {msg.senderName} ({msg.senderRole === 'admin' ? 'NEXORA' : msg.senderRole === 'freelancer' ? 'Freelancer' : 'Client'})
                         </span>
                         <span>{formatShortTime(msg.createdAtMs)}</span>
                       </div>

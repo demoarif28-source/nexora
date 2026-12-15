@@ -53,9 +53,9 @@ test('site_settings allows promoBanner and portfolio/projects support expanded S
   assert.match(rules, /'Mobile App Development'/);
 });
 
-test('paymentMethod is strictly restricted to Crypto across payment, income, expense, and order rules', () => {
+test('paymentMethod is strictly restricted to Crypto across payment, income, expense, order, and $1 pass rules', () => {
   const matches = rules.match(/data\.paymentMethod\s*==\s*'Crypto'/g) || [];
-  assert.equal(matches.length, 4);
+  assert.equal(matches.length, 5);
   assert.ok(!/JazzCash|Easypaisa|Bank Transfer/.test(rules));
 });
 
@@ -87,5 +87,31 @@ test('order work_logs and messages subcollections enforce Master Gate, client ap
   assert.match(rules, /affectedKeys\(\)\.hasOnly\(\['status', 'clientNote', 'updatedAt'\]\)/);
   assert.match(rules, /incoming\(\)\.senderRole == 'client'/);
   assert.match(rules, /incoming\(\)\.messageType in \['text', 'attachment'\]/);
+});
+
+test('remote jobs marketplace enforces strict $1 crypto pass before proposal submission, interview Inbox subcollection, and PII protection', () => {
+  const jobsBlock = rules.match(/match \/jobs\/\{jobId\}\s*\{([\s\S]*?)\n\s*\}/);
+  assert.ok(jobsBlock, 'Missing /jobs match block');
+  assert.ok(!/posterEmail/.test(jobsBlock[1]), 'Public /jobs docs must not expose posterEmail PII');
+
+  const passBlock = rules.match(/match \/freelancer_passes\/\{passId\}\s*\{([\s\S]*?)\n\s*\}/);
+  assert.ok(passBlock, 'Missing /freelancer_passes match block');
+  assert.match(rules, /data\.feeUsd == 1/);
+  assert.match(rules, /'proofImageDataUrl'/);
+  assert.match(passBlock[1], /incoming\(\)\.status == 'Pending Verification'/);
+  assert.match(passBlock[1], /incoming\(\)\.unlimitedProposals == false/);
+  assert.match(passBlock[1], /'proofImageDataUrl'/);
+
+  const propStart = rules.indexOf('match /job_proposals/{proposalId}');
+  const custStart = rules.indexOf('match /customers/{customerId}');
+  assert.ok(propStart > -1 && custStart > propStart, 'Missing /job_proposals match block');
+  const propSection = rules.slice(propStart, custStart);
+  assert.match(propSection, /hasActiveFreelancerPass\(\)/);
+  assert.ok(!/\(isOrderStaff\(\) \|\| hasActiveFreelancerPass\(\)\)/.test(propSection), 'Must enforce strict $1 pass without staff bypass on create');
+  assert.match(propSection, /incoming\(\)\.status == 'Submitted'/);
+  assert.match(propSection, /match \/messages\/\{messageId\}/);
+  assert.match(propSection, /isProposalParticipant\(proposalId\)/);
+  assert.match(propSection, /'Interviewing'/);
+  assert.ok(!/allow (get|list|read):\s*if true/.test(propSection));
 });
 

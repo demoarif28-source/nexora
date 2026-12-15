@@ -448,15 +448,26 @@ export const OrdersView: React.FC<Props> = ({ dataset, actor, onRefresh, onOpenW
             </div>
 
             {inspectOrder.attachmentDataUrl && (
-              <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-100 px-3 py-2">
-                <span className="text-slate-600">Attachment: {inspectOrder.attachmentName || 'Receipt / Brief'}</span>
-                <a
-                  href={inspectOrder.attachmentDataUrl}
-                  download={inspectOrder.attachmentName || `${inspectOrder.orderCode}-attachment`}
-                  className="inline-flex items-center gap-1 font-semibold text-[#6A102E] hover:underline"
-                >
-                  Download <ExternalLink className="w-3 h-3" />
-                </a>
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-700">
+                    Deposit Receipt / Brief: {inspectOrder.attachmentName || 'Uploaded Proof'}
+                  </span>
+                  <a
+                    href={inspectOrder.attachmentDataUrl}
+                    download={inspectOrder.attachmentName || `${inspectOrder.orderCode}-attachment`}
+                    className="inline-flex items-center gap-1 font-semibold text-[#6A102E] hover:underline"
+                  >
+                    Download <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                {inspectOrder.attachmentDataUrl.startsWith('data:image/') && (
+                  <img
+                    src={inspectOrder.attachmentDataUrl}
+                    alt={`Deposit proof for ${inspectOrder.orderCode}`}
+                    className="max-h-48 w-auto rounded-lg border border-slate-200 bg-white object-contain"
+                  />
+                )}
               </div>
             )}
 

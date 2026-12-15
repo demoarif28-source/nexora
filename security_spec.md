@@ -20,3 +20,8 @@
 10. Accountant attempting to read/write without active status (`active: false`).
 11. Public visitor attempting `list` on `/services` without `available == true` filter.
 12. Shadow update modifying immutable `customerCode` or `createdAt` on `/customers/{id}`.
+13. Freelancer attempting to self-activate `/freelancer_passes/{uid}` (`status: 'Active'` or `unlimitedProposals: true`) on create, or paying other than `$1` via `'Crypto'`.
+14. Freelancer (or any user without an `'Active'` `$1` registration pass in `/freelancer_passes/{uid}`) attempting to submit `/job_proposals/{proposalId}`.
+15. Non-owner reading or hijacking another user's private proposals in `/job_proposals/{proposalId}`.
+16. Freelancer attempting to message inside `/job_proposals/{proposalId}/messages/{messageId}` before the customer/admin moves the proposal to `'Interviewing'` or `'Hired'`.
+

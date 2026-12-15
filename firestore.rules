@@ -114,7 +114,7 @@ service cloud.firestore {
           'aboutIntro', 'vision', 'mission', 'expertise', 'approach', 'seoTitle', 'seoDescription',
           'footerText', 'privacyPolicy', 'termsConditions', 'refundPolicy', 'socialLinks', 'navMenus',
           'faqItems', 'promoBanner', 'orderBookingEnabled', 'cryptoWalletAddress', 'cryptoNetworks',
-          'orderInstructions', 'updatedAt'
+          'orderInstructions', 'requireInterviewBeforeHire', 'updatedAt'
         ]) &&
         isNonEmptyStr(data.companyName, 100) &&
         isNonEmptyStr(data.tagline, 180) &&
@@ -149,6 +149,7 @@ service cloud.firestore {
         (!('cryptoWalletAddress' in data) || isOptStr(data.cryptoWalletAddress, 200)) &&
         (!('cryptoNetworks' in data) || (data.cryptoNetworks is list && data.cryptoNetworks.size() <= 15 && (data.cryptoNetworks.size() == 0 || data.cryptoNetworks[0] is string))) &&
         (!('orderInstructions' in data) || isOptStr(data.orderInstructions, 1000)) &&
+        (!('requireInterviewBeforeHire' in data) || data.requireInterviewBeforeHire is bool) &&
         data.updatedAt == request.time;
     }
 
@@ -245,7 +246,9 @@ service cloud.firestore {
           'unitPrice', 'subtotal', 'promoCode', 'discountPercent', 'discountAmount', 'totalAmount',
           'customerName', 'phone', 'email', 'clientUid', 'customerEmail', 'requirements', 'paymentMethod', 'cryptoNetwork',
           'walletAddress', 'txHash', 'attachmentName', 'attachmentDataUrl', 'status', 'adminNotes',
-          'convertedCustomerId', 'convertedProjectId', 'convertedInvoiceId', 'createdAt', 'updatedAt'
+          'convertedCustomerId', 'convertedProjectId', 'convertedInvoiceId',
+          'jobId', 'proposalId', 'freelancerUid', 'freelancerName', 'freelancerEmail',
+          'createdAt', 'updatedAt'
         ]) &&
         isNonEmptyStr(data.orderCode, 40) &&
         isNonEmptyStr(data.serviceId, 128) &&
@@ -276,7 +279,12 @@ service cloud.firestore {
         (!('adminNotes' in data) || isOptStr(data.adminNotes, 2000)) &&
         (!('convertedCustomerId' in data) || isOptStr(data.convertedCustomerId, 128)) &&
         (!('convertedProjectId' in data) || isOptStr(data.convertedProjectId, 128)) &&
-        (!('convertedInvoiceId' in data) || isOptStr(data.convertedInvoiceId, 128));
+        (!('convertedInvoiceId' in data) || isOptStr(data.convertedInvoiceId, 128)) &&
+        (!('jobId' in data) || isOptStr(data.jobId, 128)) &&
+        (!('proposalId' in data) || isOptStr(data.proposalId, 128)) &&
+        (!('freelancerUid' in data) || isOptStr(data.freelancerUid, 128)) &&
+        (!('freelancerName' in data) || isOptStr(data.freelancerName, 120)) &&
+        (!('freelancerEmail' in data) || isOptStr(data.freelancerEmail, 200));
     }
 
     function isValidWorkLog(data) {
@@ -322,7 +330,7 @@ service cloud.firestore {
         isValidId(data.senderUid) &&
         data.senderUid == request.auth.uid &&
         isNonEmptyStr(data.senderName, 120) &&
-        data.senderRole in ['admin', 'client'] &&
+        data.senderRole in ['admin', 'client', 'freelancer'] &&
         data.messageType in ['text', 'worklog', 'attachment'] &&
         isNonEmptyStr(data.text, 3000) &&
         (!('attachmentUrl' in data) || isOptStr(data.attachmentUrl, 450000)) &&
@@ -336,7 +344,7 @@ service cloud.firestore {
     }
 
     function isOrderStaff() {
-      return isSuperAdmin() || hasModuleAccess('orders') || hasModuleAccess('projects');
+      return isSuperAdmin() || hasModuleAccess('orders') || hasModuleAccess('projects') || hasModuleAccess('jobs');
     }
 
     function isOrderClientData(orderData) {
@@ -347,12 +355,159 @@ service cloud.firestore {
       );
     }
 
+    function isOrderFreelancerData(orderData) {
+      return isVerified() && ('freelancerUid' in orderData && orderData.freelancerUid == request.auth.uid);
+    }
+
     function isOrderParticipant(orderId) {
       return isOrderStaff() || (
         isVerified() &&
         exists(/databases/$(database)/documents/orders/$(orderId)) &&
-        isOrderClientData(get(/databases/$(database)/documents/orders/$(orderId)).data)
+        (
+          isOrderClientData(get(/databases/$(database)/documents/orders/$(orderId)).data) ||
+          isOrderFreelancerData(get(/databases/$(database)/documents/orders/$(orderId)).data)
+        )
       );
+    }
+
+    function isValidRemoteJob(data) {
+      return data.keys().hasAll([
+          'jobCode', 'posterUid', 'posterName', 'title', 'category', 'pricingModel',
+          'budgetUsd', 'hourlyRate', 'estimatedHours', 'timeline', 'experienceLevel',
+          'skills', 'description', 'status', 'featured', 'published', 'proposalCount',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'jobCode', 'posterUid', 'posterName', 'companyName', 'title', 'category', 'pricingModel',
+          'budgetUsd', 'hourlyRate', 'estimatedHours', 'timeline', 'experienceLevel',
+          'skills', 'description', 'status', 'featured', 'published', 'proposalCount',
+          'hiredProposalId', 'hiredFreelancerUid', 'hiredOrderId',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(data.jobCode, 40) &&
+        isValidId(data.posterUid) &&
+        isNonEmptyStr(data.posterName, 140) &&
+        (!('companyName' in data) || isOptStr(data.companyName, 160)) &&
+        isNonEmptyStr(data.title, 180) &&
+        isNonEmptyStr(data.category, 80) &&
+        data.pricingModel in ['Project Contract', 'Hourly'] &&
+        isNum(data.budgetUsd) && data.budgetUsd >= 0 &&
+        isNum(data.hourlyRate) && data.hourlyRate >= 0 &&
+        isNum(data.estimatedHours) && data.estimatedHours >= 1 && data.estimatedHours <= 2000 &&
+        isNonEmptyStr(data.timeline, 120) &&
+        data.experienceLevel in ['Entry', 'Intermediate', 'Expert'] &&
+        data.skills is list && data.skills.size() <= 15 && (data.skills.size() == 0 || data.skills[0] is string) &&
+        isNonEmptyStr(data.description, 5000) &&
+        data.status in ['Open', 'In Progress', 'Closed'] &&
+        data.featured is bool &&
+        data.published is bool &&
+        isNum(data.proposalCount) && data.proposalCount >= 0 &&
+        (!('hiredProposalId' in data) || isOptStr(data.hiredProposalId, 128)) &&
+        (!('hiredFreelancerUid' in data) || isOptStr(data.hiredFreelancerUid, 128)) &&
+        (!('hiredOrderId' in data) || isOptStr(data.hiredOrderId, 128)) &&
+        isNum(data.createdAtMs);
+    }
+
+    function isValidFreelancerPass(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'feeUsd', 'paymentMethod', 'cryptoNetwork',
+          'walletAddress', 'txHash', 'status', 'unlimitedProposals', 'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'feeUsd', 'paymentMethod', 'cryptoNetwork',
+          'walletAddress', 'txHash', 'proofImageName', 'proofImageDataUrl',
+          'status', 'unlimitedProposals', 'adminNote', 'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isNonEmptyStr(data.email, 200) &&
+        isNonEmptyStr(data.displayName, 120) &&
+        isNum(data.feeUsd) && data.feeUsd == 1 &&
+        data.paymentMethod == 'Crypto' &&
+        isNonEmptyStr(data.cryptoNetwork, 60) &&
+        isNonEmptyStr(data.walletAddress, 200) &&
+        isOptStr(data.txHash, 200) &&
+        (!('proofImageName' in data) || isOptStr(data.proofImageName, 160)) &&
+        (!('proofImageDataUrl' in data) || isOptStr(data.proofImageDataUrl, 450000)) &&
+        (data.txHash.size() >= 8 || ('proofImageDataUrl' in data && isNonEmptyStr(data.proofImageDataUrl, 450000))) &&
+        data.status in ['Pending Verification', 'Active', 'Rejected'] &&
+        data.unlimitedProposals is bool &&
+        (!('adminNote' in data) || isOptStr(data.adminNote, 500)) &&
+        isNum(data.createdAtMs);
+    }
+
+    function isValidJobProposal(data) {
+      return data.keys().hasAll([
+          'proposalCode', 'jobId', 'jobCode', 'jobTitle', 'jobOwnerUid',
+          'freelancerUid', 'freelancerName', 'freelancerEmail', 'pricingModel',
+          'proposedRateUsd', 'estimatedHours', 'totalBidUsd', 'deliveryDays',
+          'coverLetter', 'status', 'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'proposalCode', 'jobId', 'jobCode', 'jobTitle', 'jobOwnerUid',
+          'freelancerUid', 'freelancerName', 'freelancerEmail', 'pricingModel',
+          'proposedRateUsd', 'estimatedHours', 'totalBidUsd', 'deliveryDays',
+          'coverLetter', 'portfolioUrl', 'status', 'hiredOrderId', 'clientNote',
+          'interviewStartedAtMs', 'lastMessageText', 'lastMessageAtMs',
+          'createdAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isNonEmptyStr(data.proposalCode, 40) &&
+        isValidId(data.jobId) &&
+        isNonEmptyStr(data.jobCode, 40) &&
+        isNonEmptyStr(data.jobTitle, 180) &&
+        isValidId(data.jobOwnerUid) &&
+        isValidId(data.freelancerUid) &&
+        isNonEmptyStr(data.freelancerName, 120) &&
+        isNonEmptyStr(data.freelancerEmail, 200) &&
+        data.pricingModel in ['Project Contract', 'Hourly'] &&
+        isNum(data.proposedRateUsd) && data.proposedRateUsd > 0 &&
+        isNum(data.estimatedHours) && data.estimatedHours >= 1 && data.estimatedHours <= 2000 &&
+        isNum(data.totalBidUsd) && data.totalBidUsd > 0 &&
+        isNum(data.deliveryDays) && data.deliveryDays >= 1 && data.deliveryDays <= 365 &&
+        isNonEmptyStr(data.coverLetter, 4000) &&
+        (!('portfolioUrl' in data) || isOptStr(data.portfolioUrl, 500)) &&
+        data.status in ['Submitted', 'Shortlisted', 'Interviewing', 'Hired', 'Rejected', 'Withdrawn'] &&
+        (!('hiredOrderId' in data) || isOptStr(data.hiredOrderId, 128)) &&
+        (!('clientNote' in data) || isOptStr(data.clientNote, 600)) &&
+        (!('interviewStartedAtMs' in data) || isNum(data.interviewStartedAtMs)) &&
+        (!('lastMessageText' in data) || isOptStr(data.lastMessageText, 300)) &&
+        (!('lastMessageAtMs' in data) || isNum(data.lastMessageAtMs)) &&
+        isNum(data.createdAtMs);
+    }
+
+    function isValidProposalMessage(data) {
+      return data.keys().hasAll([
+          'proposalId', 'jobId', 'senderUid', 'senderName', 'senderRole', 'messageType', 'text', 'createdAtMs', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'proposalId', 'jobId', 'senderUid', 'senderName', 'senderRole', 'messageType', 'text', 'createdAtMs', 'createdAt'
+        ]) &&
+        isValidId(data.proposalId) &&
+        isValidId(data.jobId) &&
+        isValidId(data.senderUid) &&
+        data.senderUid == request.auth.uid &&
+        isNonEmptyStr(data.senderName, 120) &&
+        data.senderRole in ['client', 'freelancer', 'admin'] &&
+        data.messageType in ['text', 'system', 'interview_invite'] &&
+        isNonEmptyStr(data.text, 3000) &&
+        isNum(data.createdAtMs);
+    }
+
+    function isProposalParticipant(proposalId) {
+      return isOrderStaff() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/job_proposals/$(proposalId)) &&
+        (
+          get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.freelancerUid == request.auth.uid ||
+          get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.jobOwnerUid == request.auth.uid
+        )
+      );
+    }
+
+    function hasActiveFreelancerPass() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/freelancer_passes/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/freelancer_passes/$(request.auth.uid)).data.status == 'Active' &&
+        get(/databases/$(database)/documents/freelancer_passes/$(request.auth.uid)).data.unlimitedProposals == true;
     }
 
     function isValidCustomer(data) {
@@ -629,15 +784,19 @@ service cloud.firestore {
       allow get: if isValidId(settingId) && (settingId == 'main' || isStaff());
       allow list: if isStaff();
       allow create: if isValidId(settingId) && isValidSiteSettings(incoming()) && hasModuleAccess('cms');
-      allow update: if isValidId(settingId) && isValidSiteSettings(incoming()) && hasModuleAccess('cms') &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
+      allow update: if isValidId(settingId) && isValidSiteSettings(incoming()) && (
+        (hasModuleAccess('cms') && incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName', 'tagline', 'proprietor', 'location', 'phone', 'whatsapp', 'email', 'mapsUrl',
           'logoUrl', 'faviconUrl', 'proprietorPhotoUrl', 'companyPhotoUrl', 'heroTitle', 'heroSubtitle',
           'aboutIntro', 'vision', 'mission', 'expertise', 'approach', 'seoTitle', 'seoDescription',
           'footerText', 'privacyPolicy', 'termsConditions', 'refundPolicy', 'socialLinks', 'navMenus',
           'faqItems', 'promoBanner', 'orderBookingEnabled', 'cryptoWalletAddress', 'cryptoNetworks',
-          'orderInstructions', 'updatedAt'
-        ]);
+          'orderInstructions', 'requireInterviewBeforeHire', 'updatedAt'
+        ])) ||
+        (hasModuleAccess('jobs') && incoming().diff(existing()).affectedKeys().hasOnly([
+          'requireInterviewBeforeHire', 'cryptoWalletAddress', 'cryptoNetworks', 'updatedAt'
+        ]))
+      );
     }
 
     match /services/{serviceId} {
@@ -718,13 +877,22 @@ service cloud.firestore {
     }
 
     match /orders/{orderId} {
-      allow get: if isValidId(orderId) && (isOrderStaff() || hasModuleAccess('leads') || isOrderClientData(existing()));
-      allow list: if isOrderStaff() || hasModuleAccess('leads') || isOrderClientData(resource.data);
+      allow get: if isValidId(orderId) && (isOrderStaff() || hasModuleAccess('leads') || isOrderClientData(existing()) || isOrderFreelancerData(existing()));
+      allow list: if isOrderStaff() || hasModuleAccess('leads') || isOrderClientData(resource.data) || isOrderFreelancerData(resource.data);
       allow create: if isValidId(orderId) && isValidServiceOrder(incoming()) &&
-        incoming().status == 'Pending Payment' &&
-        (!('clientUid' in incoming()) || incoming().clientUid == '' || (isVerified() && incoming().clientUid == request.auth.uid)) &&
+        (!('clientUid' in incoming()) || incoming().clientUid == '' || (isVerified() && incoming().clientUid == request.auth.uid) || isOrderStaff()) &&
         incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time;
+        incoming().updatedAt == request.time &&
+        (
+          incoming().status == 'Pending Payment' ||
+          (
+            isVerified() &&
+            'jobId' in incoming() && incoming().jobId != '' &&
+            exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
+            (isOrderStaff() || get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.posterUid == request.auth.uid) &&
+            incoming().status == 'In Progress'
+          )
+        );
       allow update: if isValidId(orderId) && isValidServiceOrder(incoming()) &&
         isOrderStaff() &&
         incoming().orderCode == existing().orderCode &&
@@ -739,12 +907,17 @@ service cloud.firestore {
         allow get: if isValidId(orderId) && isValidId(logId) && isOrderParticipant(orderId);
         allow list: if isValidId(orderId) && isOrderParticipant(orderId);
         allow create: if isValidId(orderId) && isValidId(logId) &&
-          isOrderStaff() &&
+          isVerified() &&
           isValidWorkLog(incoming()) &&
           exists(/databases/$(database)/documents/orders/$(orderId)) &&
           incoming().orderId == orderId &&
           incoming().createdAt == request.time &&
-          incoming().updatedAt == request.time;
+          incoming().updatedAt == request.time &&
+          (
+            isOrderStaff() ||
+            (isOrderFreelancerData(get(/databases/$(database)/documents/orders/$(orderId)).data) &&
+              'workerUid' in incoming() && incoming().workerUid == request.auth.uid)
+          );
         allow update: if isValidId(orderId) && isValidId(logId) &&
           isValidWorkLog(incoming()) &&
           incoming().orderId == existing().orderId &&
@@ -776,11 +949,155 @@ service cloud.firestore {
           exists(/databases/$(database)/documents/orders/$(orderId)) &&
           (
             (isOrderStaff() && incoming().senderRole == 'admin') ||
+            (isOrderFreelancerData(get(/databases/$(database)/documents/orders/$(orderId)).data) &&
+              incoming().senderRole == 'freelancer') ||
             (isOrderClientData(get(/databases/$(database)/documents/orders/$(orderId)).data) &&
               incoming().senderRole == 'client' &&
               incoming().messageType in ['text', 'attachment'])
           );
         allow delete: if isValidId(orderId) && isValidId(messageId) && isSuperAdmin();
+      }
+    }
+
+    match /jobs/{jobId} {
+      allow get: if isValidId(jobId) && (existing().published == true || isOrderStaff() || (isVerified() && existing().posterUid == request.auth.uid));
+      allow list: if resource.data.published == true || isOrderStaff() || (isVerified() && resource.data.posterUid == request.auth.uid);
+      allow create: if isValidId(jobId) && isVerified() &&
+        isValidRemoteJob(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isOrderStaff() ||
+          (incoming().posterUid == request.auth.uid &&
+            incoming().status == 'Open' &&
+            incoming().proposalCount == 0 &&
+            incoming().featured == false)
+        );
+      allow update: if isValidId(jobId) && isVerified() &&
+        isValidRemoteJob(incoming()) &&
+        incoming().jobCode == existing().jobCode &&
+        incoming().posterUid == existing().posterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isOrderStaff() ||
+          (existing().posterUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'category', 'pricingModel', 'budgetUsd', 'hourlyRate', 'estimatedHours',
+              'timeline', 'experienceLevel', 'skills', 'description', 'status', 'published',
+              'hiredProposalId', 'hiredFreelancerUid', 'hiredOrderId', 'updatedAt'
+            ])) ||
+          (hasActiveFreelancerPass() &&
+            existing().status == 'Open' &&
+            incoming().proposalCount == existing().proposalCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['proposalCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(jobId) && (isOrderStaff() || (isVerified() && existing().posterUid == request.auth.uid && existing().status == 'Open'));
+    }
+
+    match /freelancer_passes/{passId} {
+      allow get: if isValidId(passId) && (isOrderStaff() || (isVerified() && request.auth.uid == passId));
+      allow list: if isOrderStaff() || (isVerified() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(passId) && isVerified() &&
+        request.auth.uid == passId &&
+        isValidFreelancerPass(incoming()) &&
+        incoming().uid == passId &&
+        incoming().status == 'Pending Verification' &&
+        incoming().unlimitedProposals == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(passId) && isVerified() &&
+        isValidFreelancerPass(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().feeUsd == existing().feeUsd &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isOrderStaff() ||
+          (request.auth.uid == passId &&
+            existing().status == 'Rejected' &&
+            incoming().status == 'Pending Verification' &&
+            incoming().unlimitedProposals == false &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'cryptoNetwork', 'walletAddress', 'txHash', 'proofImageName', 'proofImageDataUrl',
+              'status', 'unlimitedProposals', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(passId) && isSuperAdmin();
+    }
+
+    match /job_proposals/{proposalId} {
+      allow get: if isValidId(proposalId) && (
+        isOrderStaff() ||
+        (isVerified() && (existing().freelancerUid == request.auth.uid || existing().jobOwnerUid == request.auth.uid))
+      );
+      allow list: if isOrderStaff() || (
+        isVerified() && (resource.data.freelancerUid == request.auth.uid || resource.data.jobOwnerUid == request.auth.uid)
+      );
+      allow create: if isValidId(proposalId) && isVerified() &&
+        isValidJobProposal(incoming()) &&
+        incoming().freelancerUid == request.auth.uid &&
+        incoming().status == 'Submitted' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/jobs/$(incoming().jobId)) &&
+        get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.status == 'Open' &&
+        get(/databases/$(database)/documents/jobs/$(incoming().jobId)).data.posterUid == incoming().jobOwnerUid &&
+        hasActiveFreelancerPass();
+      allow update: if isValidId(proposalId) && isVerified() &&
+        isValidJobProposal(incoming()) &&
+        incoming().proposalCode == existing().proposalCode &&
+        incoming().jobId == existing().jobId &&
+        incoming().jobOwnerUid == existing().jobOwnerUid &&
+        incoming().freelancerUid == existing().freelancerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOrderStaff() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'hiredOrderId', 'clientNote', 'interviewStartedAtMs', 'lastMessageText', 'lastMessageAtMs', 'updatedAt'
+            ])) ||
+          (existing().jobOwnerUid == request.auth.uid &&
+            existing().status in ['Submitted', 'Shortlisted', 'Interviewing'] &&
+            incoming().status in ['Shortlisted', 'Interviewing', 'Hired', 'Rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'hiredOrderId', 'clientNote', 'interviewStartedAtMs', 'lastMessageText', 'lastMessageAtMs', 'updatedAt'
+            ])) ||
+          (existing().jobOwnerUid == request.auth.uid &&
+            existing().status == 'Hired' &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageAtMs', 'updatedAt'])) ||
+          (existing().freelancerUid == request.auth.uid &&
+            existing().status in ['Submitted', 'Shortlisted', 'Interviewing'] &&
+            incoming().status == 'Withdrawn' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (existing().freelancerUid == request.auth.uid &&
+            existing().status in ['Interviewing', 'Hired'] &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastMessageText', 'lastMessageAtMs', 'updatedAt']))
+        );
+      allow delete: if isValidId(proposalId) && isSuperAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(proposalId) && isValidId(messageId) && isProposalParticipant(proposalId);
+        allow list: if isValidId(proposalId) && isProposalParticipant(proposalId);
+        allow create: if isValidId(proposalId) && isValidId(messageId) &&
+          isVerified() &&
+          isValidProposalMessage(incoming()) &&
+          incoming().proposalId == proposalId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/job_proposals/$(proposalId)) &&
+          incoming().jobId == get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.jobId &&
+          (
+            (isOrderStaff() && incoming().senderRole == 'admin') ||
+            (get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.jobOwnerUid == request.auth.uid &&
+              incoming().senderRole == 'client' &&
+              get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.status in ['Submitted', 'Shortlisted', 'Interviewing', 'Hired']) ||
+            (get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.freelancerUid == request.auth.uid &&
+              incoming().senderRole == 'freelancer' &&
+              get(/databases/$(database)/documents/job_proposals/$(proposalId)).data.status in ['Interviewing', 'Hired'])
+          );
+        allow delete: if isValidId(proposalId) && isValidId(messageId) && isSuperAdmin();
       }
     }
 
@@ -923,7 +1240,7 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create: if isValidId(notificationId) && isValidNotification(incoming()) &&
         incoming().createdAt == request.time &&
-        (isStaff() || ((incoming().type == 'lead_received' || incoming().type == 'order_received') && incoming().read == false));
+        (isStaff() || ((incoming().type in ['lead_received', 'order_received', 'freelancer_pass_submitted', 'job_posted']) && incoming().read == false));
       allow update: if isValidId(notificationId) && isStaff() &&
         isValidNotification(incoming()) &&
         incoming().createdAt == existing().createdAt &&

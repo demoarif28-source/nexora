@@ -218,12 +218,19 @@ export const PublicOrderSection: React.FC<PublicOrderSectionProps> = ({
   const handleAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      setError('Attachment must be under 3 MB.');
+    if (file.size > 5 * 1024 * 1024) {
+      setError('Uploaded image or receipt must be under 5 MB.');
       return;
     }
     try {
-      const compressed = await compressImageToDataUrl(file, 1000, 0.72);
+      let compressed = await compressImageToDataUrl(file, 960, 0.72);
+      if (compressed.dataUrl.length > 440000 && file.type.startsWith('image/')) {
+        compressed = await compressImageToDataUrl(file, 680, 0.52);
+      }
+      if (compressed.dataUrl.length > 445000) {
+        setError('Uploaded file is too large. Please pick a smaller image.');
+        return;
+      }
       setAttachmentName(file.name);
       setAttachmentDataUrl(compressed.dataUrl);
       setError(null);
@@ -721,16 +728,52 @@ export const PublicOrderSection: React.FC<PublicOrderSectionProps> = ({
                   </div>
                   <div>
                     <label htmlFor={`${id}-file`} className="block text-xs font-semibold text-slate-700 mb-1">
-                      Payment Receipt / Brief File (Optional)
+                      Upload Deposit Screenshot / Payment Proof Image (Optional)
                     </label>
                     <label
                       htmlFor={`${id}-file`}
                       className="flex items-center justify-between rounded-lg border border-dashed border-slate-300 bg-white px-3.5 py-2.5 text-xs text-slate-600 hover:border-[#6A102E] cursor-pointer"
                     >
-                      <span className="truncate">{attachmentName || 'Upload receipt screenshot or brief'}</span>
+                      <span className="truncate">
+                        {attachmentName || 'Upload deposit image or receipt screenshot'}
+                      </span>
                       <Upload className="w-4 h-4 text-[#6A102E] shrink-0" />
-                      <input id={`${id}-file`} type="file" onChange={handleAttachment} className="sr-only" />
+                      <input
+                        id={`${id}-file`}
+                        type="file"
+                        accept="image/*,application/pdf"
+                        onChange={handleAttachment}
+                        className="sr-only"
+                      />
                     </label>
+                    {attachmentDataUrl && (
+                      <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 text-xs">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {attachmentDataUrl.startsWith('data:image/') ? (
+                            <img
+                              src={attachmentDataUrl}
+                              alt="Deposit proof preview"
+                              className="h-10 w-14 rounded object-cover border border-emerald-300 shrink-0"
+                            />
+                          ) : (
+                            <FileCheck2 className="w-5 h-5 text-emerald-700 shrink-0" />
+                          )}
+                          <span className="font-semibold text-emerald-900 truncate">
+                            {attachmentName || 'Deposit proof attached'}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachmentName('');
+                            setAttachmentDataUrl('');
+                          }}
+                          className="rounded border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-50 shrink-0 cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

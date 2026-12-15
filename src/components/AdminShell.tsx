@@ -44,6 +44,7 @@ import { CmsAndLeadsView } from './erp/CmsAndLeadsView';
 import { CustomersAndProjectsView } from './erp/CustomersAndProjectsView';
 import { FinancialModulesView } from './erp/FinancialModulesView';
 import { InvoicesAndQuotationsView } from './erp/InvoicesAndQuotationsView';
+import { JobsView } from './erp/JobsView';
 import { OrdersView } from './erp/OrdersView';
 import { ReportsUsersBackupsView } from './erp/ReportsUsersBackupsView';
 import { WorkroomsView } from './erp/WorkroomsView';
@@ -67,6 +68,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
       { id: 'orders', label: 'Website Orders', icon: <ShoppingBag className="h-4 w-4" /> },
+      { id: 'jobs', label: 'Jobs & $1 Passes', icon: <Briefcase className="h-4 w-4" /> },
       { id: 'workrooms', label: 'Workrooms & Chat', icon: <Camera className="h-4 w-4" /> },
       { id: 'leads', label: 'Leads & Quotes', icon: <MessageSquareMore className="h-4 w-4" /> },
     ],
@@ -112,6 +114,7 @@ export const AdminShell: React.FC<AdminShellProps> = ({
   const canAccess = (mod: ModuleKey) =>
     isSuperAdmin ||
     Boolean(currentUser.permissions?.[mod]) ||
+    (mod === 'jobs' && Boolean(currentUser.permissions?.orders || currentUser.permissions?.projects)) ||
     (mod === 'workrooms' && Boolean(currentUser.permissions?.orders || currentUser.permissions?.projects));
 
   const firstAllowedModule = useMemo<ModuleKey>(() => {
@@ -323,6 +326,22 @@ export const AdminShell: React.FC<AdminShellProps> = ({
       }
     }
 
+    for (const job of dataset.jobs) {
+      if (
+        job.jobCode.toLowerCase().includes(q) ||
+        job.title.toLowerCase().includes(q) ||
+        (job.companyName || '').toLowerCase().includes(q)
+      ) {
+        results.push({
+          id: job.id,
+          badge: job.jobCode,
+          title: job.title,
+          sub: `${job.pricingModel} · ${job.proposalCount || 0} proposals (${job.status})`,
+          module: 'jobs',
+        });
+      }
+    }
+
     return results.slice(0, 14);
   }, [searchQuery, dataset]);
 
@@ -382,9 +401,11 @@ export const AdminShell: React.FC<AdminShellProps> = ({
                     const badgeCount =
                       item.id === 'orders'
                         ? dataset.orders.filter((o) => o.status === 'Pending Payment').length
-                        : item.id === 'leads'
-                        ? dataset.leads.filter((l) => l.status === 'New').length
-                        : 0;
+                        : item.id === 'jobs'
+                          ? dataset.freelancerPasses.filter((p) => p.status === 'Pending Verification').length
+                          : item.id === 'leads'
+                            ? dataset.leads.filter((l) => l.status === 'New').length
+                            : 0;
                     return (
                       <button
                         key={item.id}
@@ -616,6 +637,18 @@ export const AdminShell: React.FC<AdminShellProps> = ({
 
           {activeModule === 'orders' && (
             <OrdersView
+              dataset={dataset}
+              actor={actor}
+              onRefresh={onRefresh}
+              onOpenWorkroom={(orderId) => {
+                setSelectedWorkroomOrderId(orderId);
+                setActiveModule('workrooms');
+              }}
+            />
+          )}
+
+          {activeModule === 'jobs' && (
+            <JobsView
               dataset={dataset}
               actor={actor}
               onRefresh={onRefresh}

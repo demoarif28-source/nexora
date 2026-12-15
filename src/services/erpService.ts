@@ -23,6 +23,7 @@ import {
 import {
   DEFAULT_BLOG_POSTS,
   DEFAULT_PORTFOLIO,
+  DEFAULT_REMOTE_JOBS,
   DEFAULT_ROLE_PERMISSIONS,
   DEFAULT_SERVICES,
   DEFAULT_SITE_SETTINGS,
@@ -37,8 +38,12 @@ import type {
   ClientProfile,
   Customer,
   ExpenseEntry,
+  FreelancerPass,
+  FreelancerPassStatus,
   IncomeEntry,
   Invoice,
+  JobExperienceLevel,
+  JobProposal,
   Lead,
   LeadStatus,
   LedgerEntry,
@@ -52,7 +57,10 @@ import type {
   Project,
   ProjectCategory,
   ProjectPayment,
+  ProposalMessage,
+  ProposalStatus,
   Quotation,
+  RemoteJob,
   ServiceItem,
   ServiceOrder,
   SiteSettings,
@@ -534,9 +542,22 @@ export async function seedInitialCmsAndAccountsIfEmpty(actor: ActorInfo): Promis
       hasWrites = true;
     }
 
+    const jobsSnap = await getDocs(query(collection(db, 'jobs'), limit(1)));
+    if (jobsSnap.empty) {
+      for (const j of DEFAULT_REMOTE_JOBS) {
+        const { id: jobId, ...jobFields } = j;
+        batch.set(doc(db, 'jobs', jobId), {
+          ...jobFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      hasWrites = true;
+    }
+
     if (hasWrites) {
       await batch.commit();
-      await logActivity(actor, 'create', 'system', 'Initialized default CMS settings and primary crypto wallets');
+      await logActivity(actor, 'create', 'system', 'Initialized default CMS settings, remote jobs, and primary crypto wallets');
     }
   } catch (err) {
     console.warn('Initial seed check skipped:', err);
@@ -556,6 +577,9 @@ export interface ErpDataset {
   mediaFiles: MediaFile[];
   leads: Lead[];
   orders: ServiceOrder[];
+  jobs: RemoteJob[];
+  jobProposals: JobProposal[];
+  freelancerPasses: FreelancerPass[];
   customers: Customer[];
   projects: Project[];
   projectPayments: ProjectPayment[];
@@ -608,6 +632,9 @@ export async function fetchAllErpData(permissions: Record<string, boolean>, isSu
         permissions.accounting,
     );
 
+  const hasJobsPerm =
+    isSuperAdmin || Boolean(permissions.jobs || permissions.orders || permissions.projects);
+
   const [
     settingsSnap,
     rawServices,
@@ -617,6 +644,9 @@ export async function fetchAllErpData(permissions: Record<string, boolean>, isSu
     mediaFiles,
     leads,
     orders,
+    rawJobs,
+    jobProposals,
+    freelancerPasses,
     customers,
     projects,
     projectPayments,
@@ -642,6 +672,9 @@ export async function fetchAllErpData(permissions: Record<string, boolean>, isSu
     isSuperAdmin || permissions.orders || permissions.leads || permissions.projects
       ? safeList<ServiceOrder>('orders', 'createdAt', 250)
       : Promise.resolve([]),
+    hasJobsPerm ? safeList<RemoteJob>('jobs', 'createdAtMs', 200) : Promise.resolve([]),
+    hasJobsPerm ? safeList<JobProposal>('job_proposals', 'createdAtMs', 300) : Promise.resolve([]),
+    hasJobsPerm ? safeList<FreelancerPass>('freelancer_passes', 'createdAtMs', 250) : Promise.resolve([]),
     safeList<Customer>('customers', 'createdAt', 300),
     safeList<Project>('projects', 'createdAt', 300),
     safeList<ProjectPayment>('project_payments', 'createdAt', 400),
@@ -714,6 +747,8 @@ export async function fetchAllErpData(permissions: Record<string, boolean>, isSu
     rawTestimonials.length > 0 ? rawTestimonials : DEFAULT_TESTIMONIALS.map((t) => ({ ...t }));
   const blogPosts =
     rawBlogPosts.length > 0 ? rawBlogPosts : DEFAULT_BLOG_POSTS.map((b) => ({ ...b }));
+  const jobs =
+    rawJobs.length > 0 ? rawJobs : DEFAULT_REMOTE_JOBS.map((j) => ({ ...j }));
 
   return {
     settings,
@@ -724,6 +759,9 @@ export async function fetchAllErpData(permissions: Record<string, boolean>, isSu
     mediaFiles,
     leads,
     orders,
+    jobs,
+    jobProposals,
+    freelancerPasses,
     customers,
     projects,
     projectPayments,
@@ -1995,6 +2033,7 @@ export async function saveSiteSettings(actor: ActorInfo, settings: SiteSettings)
     'faqItems',
     'promoBanner',
     'orderBookingEnabled',
+    'requireInterviewBeforeHire',
     'cryptoWalletAddress',
     'cryptoNetworks',
     'orderInstructions',
@@ -2010,6 +2049,37 @@ export async function saveSiteSettings(actor: ActorInfo, settings: SiteSettings)
     await logActivity(actor, 'update', 'cms', 'Updated website corporate profile & CMS settings', 'main');
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'site_settings/main');
+  }
+}
+
+export async function updateMarketplaceJobSettings(
+  actor: ActorInfo,
+  updates: {
+    requireInterviewBeforeHire: boolean;
+    cryptoWalletAddress: string;
+    cryptoNetworks: string[];
+  },
+): Promise<void> {
+  const cleanNetworks = updates.cryptoNetworks
+    .map((n) => n.trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 12);
+  try {
+    await updateDoc(doc(db, 'site_settings', 'main'), {
+      requireInterviewBeforeHire: Boolean(updates.requireInterviewBeforeHire),
+      cryptoWalletAddress: updates.cryptoWalletAddress.trim().slice(0, 200),
+      cryptoNetworks: cleanNetworks.length > 0 ? cleanNetworks : ['USDT (TRC20)'],
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity(
+      actor,
+      'update',
+      'jobs',
+      `Updated marketplace controls (Interview before hire: ${updates.requireInterviewBeforeHire ? 'ON' : 'OFF'})`,
+      'main',
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'site_settings/main');
   }
 }
 
@@ -2410,6 +2480,19 @@ export async function fetchClientOrders(uid: string, email: string): Promise<Ser
     // Ignore partial query failures
   }
 
+  try {
+    if (uid) {
+      const snapFreelancer = await getDocs(
+        query(collection(db, 'orders'), where('freelancerUid', '==', uid), limit(100)),
+      );
+      for (const d of snapFreelancer.docs) {
+        results.set(d.id, { id: d.id, ...(d.data() as Omit<ServiceOrder, 'id'>) });
+      }
+    }
+  } catch {
+    // Ignore partial query failures
+  }
+
   return Array.from(results.values()).sort((a, b) =>
     (b.orderCode || '').localeCompare(a.orderCode || ''),
   );
@@ -2469,6 +2552,7 @@ export function subscribeWorkroomData(
 export async function logWorkDiarySession(params: {
   actor: ActorInfo;
   order: ServiceOrder;
+  senderRole?: 'admin' | 'freelancer';
   workerName: string;
   workerRole: string;
   workDate: string;
@@ -2490,6 +2574,7 @@ export async function logWorkDiarySession(params: {
   const cleanMemo = params.taskMemo.trim().slice(0, 1000) || 'Work session logged';
   const cleanScreenshotUrl = (params.screenshotUrl || '').slice(0, 450000);
   const cleanScreenshotName = (params.screenshotName || '').slice(0, 160);
+  const senderRole: 'admin' | 'freelancer' = params.senderRole || 'admin';
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'orders', params.order.id, 'work_logs', logId), {
@@ -2520,7 +2605,7 @@ export async function logWorkDiarySession(params: {
       orderId: params.order.id,
       senderUid: params.actor.uid.slice(0, 128),
       senderName: (params.workerName || params.actor.displayName || 'NEXORA Team').trim().slice(0, 120),
-      senderRole: 'admin',
+      senderRole,
       messageType: 'worklog',
       text: cleanMemo,
       attachmentUrl: cleanScreenshotUrl,
@@ -2537,13 +2622,15 @@ export async function logWorkDiarySession(params: {
 
   try {
     await batch.commit();
-    await logActivity(
-      params.actor,
-      'create',
-      'orders',
-      `Logged ${safeHours} hrs (${formatUSD(billableAmount)}) + screenshot proof on ${params.order.orderCode}`,
-      params.order.id,
-    );
+    if (senderRole === 'admin') {
+      await logActivity(
+        params.actor,
+        'create',
+        'orders',
+        `Logged ${safeHours} hrs (${formatUSD(billableAmount)}) + screenshot proof on ${params.order.orderCode}`,
+        params.order.id,
+      );
+    }
     return logId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `orders/${params.order.id}/work_logs/${logId}`);
@@ -2588,7 +2675,7 @@ export async function sendWorkroomMessage(params: {
   orderId: string;
   senderUid: string;
   senderName: string;
-  senderRole: 'admin' | 'client';
+  senderRole: 'admin' | 'client' | 'freelancer';
   text: string;
   attachmentUrl?: string;
   attachmentName?: string;
@@ -2616,6 +2703,659 @@ export async function sendWorkroomMessage(params: {
     return msgId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `orders/${params.orderId}/messages/${msgId}`);
+  }
+}
+
+// ============================================================================
+// UPWORK-STYLE REMOTE JOBS MARKETPLACE, PROPOSALS & $1 ONE-TIME CRYPTO PASS
+// ============================================================================
+
+export async function fetchPublicRemoteJobs(): Promise<RemoteJob[]> {
+  try {
+    const q = query(collection(db, 'jobs'), where('published', '==', true), limit(80));
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const loaded = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<RemoteJob, 'id'>),
+      }));
+      return loaded.sort((a, b) => {
+        if (Boolean(b.featured) !== Boolean(a.featured)) return b.featured ? 1 : -1;
+        return Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0);
+      });
+    }
+  } catch {
+    // Fall back to default showcase jobs if Firestore rules/network delay
+  }
+  return DEFAULT_REMOTE_JOBS.map((j) => ({ ...j }));
+}
+
+export async function syncMissingDefaultRemoteJobs(
+  actor: ActorInfo,
+  existingJobs: RemoteJob[],
+): Promise<number> {
+  const existingIds = new Set(existingJobs.map((j) => j.id));
+  const missing = DEFAULT_REMOTE_JOBS.filter((j) => !existingIds.has(j.id));
+  if (!missing.length) return 0;
+
+  const batch = writeBatch(db);
+  for (const job of missing) {
+    const { id: jobId, ...jobFields } = job;
+    batch.set(doc(db, 'jobs', jobId), {
+      ...jobFields,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+    await logActivity(actor, 'create', 'jobs', `Seeded ${missing.length} default remote jobs`);
+    return missing.length;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'jobs/sync');
+  }
+}
+
+export async function fetchFreelancerPass(uid: string): Promise<FreelancerPass | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'freelancer_passes', uid));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<FreelancerPass, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
+export async function submitOneDollarRegistration(input: {
+  uid: string;
+  email: string;
+  displayName: string;
+  cryptoNetwork: string;
+  walletAddress: string;
+  txHash: string;
+  proofImageName?: string;
+  proofImageDataUrl?: string;
+}): Promise<FreelancerPass> {
+  const nowMs = Date.now();
+  const ref = doc(db, 'freelancer_passes', input.uid);
+  const existingSnap = await getDoc(ref).catch(() => null);
+  const batch = writeBatch(db);
+  const cleanTx = (input.txHash || '').trim().slice(0, 200);
+  const cleanProofName = (input.proofImageName || '').trim().slice(0, 160);
+  const cleanProofData = (input.proofImageDataUrl || '').trim().slice(0, 450000);
+
+  if (existingSnap && existingSnap.exists()) {
+    batch.update(ref, {
+      cryptoNetwork: input.cryptoNetwork.trim().slice(0, 60),
+      walletAddress: input.walletAddress.trim().slice(0, 200),
+      txHash: cleanTx,
+      proofImageName: cleanProofName,
+      proofImageDataUrl: cleanProofData,
+      status: 'Pending Verification',
+      unlimitedProposals: false,
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    batch.set(ref, {
+      uid: input.uid.slice(0, 128),
+      email: input.email.trim().slice(0, 200),
+      displayName: (input.displayName || input.email.split('@')[0] || 'Freelancer').trim().slice(0, 120),
+      feeUsd: 1,
+      paymentMethod: 'Crypto',
+      cryptoNetwork: input.cryptoNetwork.trim().slice(0, 60),
+      walletAddress: input.walletAddress.trim().slice(0, 200),
+      txHash: cleanTx,
+      proofImageName: cleanProofName,
+      proofImageDataUrl: cleanProofData,
+      status: 'Pending Verification',
+      unlimitedProposals: false,
+      adminNote: '',
+      createdAtMs: nowMs,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const proofSummary = cleanTx
+    ? `TXID: ${cleanTx.slice(0, 18)}${cleanTx.length > 18 ? '...' : ''}${cleanProofData ? ' + Deposit Screenshot' : ''}`
+    : 'Deposit Screenshot Uploaded';
+
+  batch.set(doc(db, 'notifications', makeId('notif')), {
+    type: 'freelancer_pass_submitted',
+    title: '$1 Unlimited Job Pass Deposit Submitted',
+    message: `${input.displayName || input.email} submitted the $1.00 USD fee via ${input.cryptoNetwork} (${proofSummary}).`,
+    read: false,
+    relatedModule: 'jobs',
+    relatedId: input.uid,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return {
+      id: input.uid,
+      uid: input.uid,
+      email: input.email.trim(),
+      displayName: (input.displayName || 'Freelancer').trim(),
+      feeUsd: 1,
+      paymentMethod: 'Crypto',
+      cryptoNetwork: input.cryptoNetwork.trim(),
+      walletAddress: input.walletAddress.trim(),
+      txHash: cleanTx,
+      proofImageName: cleanProofName,
+      proofImageDataUrl: cleanProofData,
+      status: 'Pending Verification',
+      unlimitedProposals: false,
+      adminNote: '',
+      createdAtMs: nowMs,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `freelancer_passes/${input.uid}`);
+  }
+}
+
+export async function reviewFreelancerPass(
+  actor: ActorInfo,
+  pass: FreelancerPass,
+  status: Extract<FreelancerPassStatus, 'Active' | 'Rejected'>,
+  adminNote: string = '',
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'freelancer_passes', pass.id), {
+      status,
+      unlimitedProposals: status === 'Active',
+      adminNote: adminNote.trim().slice(0, 500),
+      updatedAt: serverTimestamp(),
+    });
+    await logActivity(
+      actor,
+      'update',
+      'jobs',
+      `${status === 'Active' ? 'Approved' : 'Rejected'} $1 Unlimited Pass for ${pass.displayName} (${pass.email})`,
+      pass.id,
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `freelancer_passes/${pass.id}`);
+  }
+}
+
+export async function createRemoteJob(input: {
+  posterUid: string;
+  posterName: string;
+  companyName?: string;
+  title: string;
+  category: string;
+  pricingModel: OrderPricingModel;
+  budgetUsd: number;
+  hourlyRate: number;
+  estimatedHours: number;
+  timeline: string;
+  experienceLevel: JobExperienceLevel;
+  skills: string[];
+  description: string;
+  featured?: boolean;
+  published?: boolean;
+  isStaffActor?: boolean;
+}): Promise<RemoteJob> {
+  const jobId = makeId('job');
+  const jobCode = `JOB-${String(Date.now()).slice(-5)}`;
+  const nowMs = Date.now();
+  const safeHours = Math.max(1, Math.min(2000, Math.round(Number(input.estimatedHours) || 10)));
+  const safeHourly = roundCurrency(Math.max(0, Number(input.hourlyRate) || 0));
+  const safeBudget = roundCurrency(
+    input.pricingModel === 'Hourly'
+      ? Math.max(safeHourly * safeHours, Number(input.budgetUsd) || 0)
+      : Math.max(1, Number(input.budgetUsd) || 50),
+  );
+  const cleanSkills = input.skills
+    .map((s) => s.trim().slice(0, 40))
+    .filter(Boolean)
+    .slice(0, 15);
+
+  const payload = {
+    jobCode,
+    posterUid: input.posterUid.slice(0, 128),
+    posterName: input.posterName.trim().slice(0, 140) || 'Client',
+    companyName: (input.companyName || '').trim().slice(0, 160),
+    title: input.title.trim().slice(0, 180),
+    category: input.category.trim().slice(0, 80) || 'Web Development',
+    pricingModel: input.pricingModel,
+    budgetUsd: safeBudget,
+    hourlyRate: safeHourly,
+    estimatedHours: safeHours,
+    timeline: input.timeline.trim().slice(0, 120) || 'Flexible Remote',
+    experienceLevel: input.experienceLevel,
+    skills: cleanSkills,
+    description: input.description.trim().slice(0, 5000),
+    status: 'Open' as const,
+    featured: Boolean(input.isStaffActor && input.featured),
+    published: input.published !== false,
+    proposalCount: 0,
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'jobs', jobId), payload);
+  batch.set(doc(db, 'notifications', makeId('notif')), {
+    type: 'job_posted',
+    title: `New Remote Job ${jobCode}`,
+    message: `${payload.posterName} posted "${payload.title}" (${payload.pricingModel === 'Hourly' ? `$${safeHourly}/hr` : formatUSD(safeBudget)}).`,
+    read: false,
+    relatedModule: 'jobs',
+    relatedId: jobId,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return {
+      id: jobId,
+      ...payload,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `jobs/${jobId}`);
+  }
+}
+
+export async function updateRemoteJob(
+  actor: ActorInfo,
+  jobId: string,
+  updates: Partial<
+    Pick<
+      RemoteJob,
+      | 'title'
+      | 'category'
+      | 'pricingModel'
+      | 'budgetUsd'
+      | 'hourlyRate'
+      | 'estimatedHours'
+      | 'timeline'
+      | 'experienceLevel'
+      | 'skills'
+      | 'description'
+      | 'status'
+      | 'featured'
+      | 'published'
+    >
+  >,
+): Promise<void> {
+  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
+  for (const [k, v] of Object.entries(updates)) {
+    if (v !== undefined) clean[k] = v;
+  }
+  try {
+    await updateDoc(doc(db, 'jobs', jobId), clean);
+    await logActivity(actor, 'update', 'jobs', `Updated remote job ${jobId}`, jobId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `jobs/${jobId}`);
+  }
+}
+
+export async function deleteRemoteJob(actor: ActorInfo, jobId: string, title: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'jobs', jobId));
+    await logActivity(actor, 'delete', 'jobs', `Deleted remote job "${title}"`, jobId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `jobs/${jobId}`);
+  }
+}
+
+export async function fetchUserRelatedProposals(uid: string): Promise<JobProposal[]> {
+  if (!uid) return [];
+  const merged = new Map<string, JobProposal>();
+
+  await Promise.all([
+    getDocs(query(collection(db, 'job_proposals'), where('freelancerUid', '==', uid), limit(150)))
+      .then((snap) => {
+        for (const d of snap.docs) {
+          merged.set(d.id, { id: d.id, ...(d.data() as Omit<JobProposal, 'id'>) });
+        }
+      })
+      .catch(() => {}),
+    getDocs(query(collection(db, 'job_proposals'), where('jobOwnerUid', '==', uid), limit(150)))
+      .then((snap) => {
+        for (const d of snap.docs) {
+          merged.set(d.id, { id: d.id, ...(d.data() as Omit<JobProposal, 'id'>) });
+        }
+      })
+      .catch(() => {}),
+  ]);
+
+  return Array.from(merged.values()).sort(
+    (a, b) => Number(b.createdAtMs || 0) - Number(a.createdAtMs || 0),
+  );
+}
+
+export async function submitJobProposal(input: {
+  job: RemoteJob;
+  freelancerUid: string;
+  freelancerName: string;
+  freelancerEmail: string;
+  pricingModel: OrderPricingModel;
+  proposedRateUsd: number;
+  estimatedHours: number;
+  totalBidUsd: number;
+  deliveryDays: number;
+  coverLetter: string;
+  portfolioUrl?: string;
+}): Promise<JobProposal> {
+  const jobRef = doc(db, 'jobs', input.job.id);
+  const jobSnap = await getDoc(jobRef);
+  if (!jobSnap.exists()) {
+    throw new Error(
+      'This sample remote job is not synced to Firestore yet. Ask an Admin to click "Seed Default Jobs" in ERP → Jobs & $1 Passes, or apply to a newly posted job.',
+    );
+  }
+
+  const propId = makeId('prop');
+  const proposalCode = `PROP-${String(Date.now()).slice(-5)}`;
+  const nowMs = Date.now();
+  const safeHours = Math.max(1, Math.min(2000, Math.round(Number(input.estimatedHours) || 1)));
+  const safeRate = roundCurrency(Math.max(1, Number(input.proposedRateUsd) || 1));
+  const safeTotal = roundCurrency(Math.max(1, Number(input.totalBidUsd) || safeRate));
+  const safeDays = Math.max(1, Math.min(365, Math.round(Number(input.deliveryDays) || 7)));
+  const currentCount = Number((jobSnap.data() as Partial<RemoteJob>).proposalCount || 0);
+
+  const proposalPayload = {
+    proposalCode,
+    jobId: input.job.id,
+    jobCode: input.job.jobCode.slice(0, 40),
+    jobTitle: input.job.title.slice(0, 180),
+    jobOwnerUid: input.job.posterUid.slice(0, 128),
+    freelancerUid: input.freelancerUid.slice(0, 128),
+    freelancerName: input.freelancerName.trim().slice(0, 120) || 'Freelancer',
+    freelancerEmail: input.freelancerEmail.trim().slice(0, 200),
+    pricingModel: input.pricingModel,
+    proposedRateUsd: safeRate,
+    estimatedHours: safeHours,
+    totalBidUsd: safeTotal,
+    deliveryDays: safeDays,
+    coverLetter: input.coverLetter.trim().slice(0, 4000),
+    portfolioUrl: (input.portfolioUrl || '').trim().slice(0, 500),
+    status: 'Submitted' as const,
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'job_proposals', propId), proposalPayload);
+  batch.update(jobRef, {
+    proposalCount: currentCount + 1,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return { id: propId, ...proposalPayload };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `job_proposals/${propId}`);
+  }
+}
+
+export async function updateJobProposalStatus(
+  proposalId: string,
+  status: Extract<ProposalStatus, 'Shortlisted' | 'Interviewing' | 'Rejected' | 'Withdrawn'>,
+  clientNote?: string,
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    status,
+    updatedAt: serverTimestamp(),
+  };
+  if (status === 'Interviewing') {
+    payload.interviewStartedAtMs = Date.now();
+  }
+  if (clientNote !== undefined) {
+    payload.clientNote = clientNote.trim().slice(0, 600);
+  }
+  try {
+    await updateDoc(doc(db, 'job_proposals', proposalId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `job_proposals/${proposalId}`);
+  }
+}
+
+export function subscribeToProposalMessages(
+  proposalId: string,
+  onUpdate: (messages: ProposalMessage[]) => void,
+  onError?: (error: Error) => void,
+): () => void {
+  if (!proposalId) {
+    onUpdate([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'job_proposals', proposalId, 'messages'),
+    orderBy('createdAtMs', 'asc'),
+    limit(150),
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<ProposalMessage, 'id'>),
+      }));
+      onUpdate(items);
+    },
+    (err) => {
+      if (onError) onError(err);
+    },
+  );
+}
+
+export async function startProposalInterview(params: {
+  proposal: JobProposal;
+  actorUid: string;
+  actorName: string;
+  actorRole: 'client' | 'admin';
+  inviteNote?: string;
+}): Promise<{ interviewStartedAtMs: number; lastMessageText: string; lastMessageAtMs: number }> {
+  const nowMs = Date.now();
+  const msgId = makeId('pmsg');
+  const trimmedNote = (params.inviteNote || '').trim();
+  const messageText = (
+    trimmedNote ||
+    `Interview started for ${params.proposal.jobCode} (${params.proposal.jobTitle}). You can now discuss scope, milestones, rate, and start schedule directly in this Inbox.`
+  ).slice(0, 3000);
+  const snippet = messageText.slice(0, 300);
+  const interviewStartedAtMs = params.proposal.interviewStartedAtMs || nowMs;
+
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'job_proposals', params.proposal.id), {
+    status: 'Interviewing',
+    interviewStartedAtMs,
+    lastMessageText: snippet,
+    lastMessageAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'job_proposals', params.proposal.id, 'messages', msgId), {
+    proposalId: params.proposal.id,
+    jobId: params.proposal.jobId,
+    senderUid: params.actorUid.slice(0, 128),
+    senderName: (params.actorName || (params.actorRole === 'admin' ? 'NEXORA Admin' : 'Client')).trim().slice(0, 120),
+    senderRole: params.actorRole,
+    messageType: 'interview_invite',
+    text: messageText,
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return {
+      interviewStartedAtMs,
+      lastMessageText: snippet,
+      lastMessageAtMs: nowMs,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `job_proposals/${params.proposal.id}/messages/${msgId}`);
+  }
+}
+
+export async function sendProposalMessage(params: {
+  proposal: JobProposal;
+  senderUid: string;
+  senderName: string;
+  senderRole: 'client' | 'freelancer' | 'admin';
+  text: string;
+}): Promise<{ lastMessageText: string; lastMessageAtMs: number; nextStatus: ProposalStatus }> {
+  const cleanText = params.text.trim().slice(0, 3000);
+  if (!cleanText) {
+    throw new Error('Message cannot be empty.');
+  }
+
+  const nowMs = Date.now();
+  const msgId = makeId('pmsg');
+  const snippet = cleanText.slice(0, 300);
+
+  const shouldPromoteClientToInterview =
+    params.senderRole === 'client' &&
+    (params.proposal.status === 'Submitted' || params.proposal.status === 'Shortlisted');
+  const nextStatus: ProposalStatus = shouldPromoteClientToInterview
+    ? 'Interviewing'
+    : params.proposal.status;
+
+  const proposalUpdate: Record<string, unknown> = {
+    lastMessageText: snippet,
+    lastMessageAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  };
+  if (shouldPromoteClientToInterview) {
+    proposalUpdate.status = 'Interviewing';
+    proposalUpdate.interviewStartedAtMs = params.proposal.interviewStartedAtMs || nowMs;
+  }
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'job_proposals', params.proposal.id, 'messages', msgId), {
+    proposalId: params.proposal.id,
+    jobId: params.proposal.jobId,
+    senderUid: params.senderUid.slice(0, 128),
+    senderName: (params.senderName || 'Participant').trim().slice(0, 120),
+    senderRole: params.senderRole,
+    messageType: 'text',
+    text: cleanText,
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'job_proposals', params.proposal.id), proposalUpdate);
+
+  try {
+    await batch.commit();
+    return { lastMessageText: snippet, lastMessageAtMs: nowMs, nextStatus };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `job_proposals/${params.proposal.id}/messages/${msgId}`);
+  }
+}
+
+export async function hireProposalAndCreateWorkroom(params: {
+  actor: ActorInfo;
+  job: RemoteJob;
+  proposal: JobProposal;
+  settings: SiteSettings;
+  isStaffActor?: boolean;
+}): Promise<{ orderId: string; orderCode: string }> {
+  const orderId = makeId('ord');
+  const orderCode = `WRK-${String(Date.now()).slice(-6)}`;
+  const nowMs = Date.now();
+  const hireMsgId = makeId('pmsg');
+  const isHourly = params.proposal.pricingModel === 'Hourly';
+  const qty = isHourly ? Math.max(1, Math.min(500, Math.round(params.proposal.estimatedHours || 10))) : 1;
+  const unitPrice = roundCurrency(params.proposal.proposedRateUsd);
+  const totalAmount = roundCurrency(
+    isHourly ? unitPrice * qty : params.proposal.totalBidUsd || unitPrice,
+  );
+  const wallet = params.settings.cryptoWalletAddress || 'TRC20-NEXORA-ESCROW';
+  const network = params.settings.cryptoNetworks?.[0] || 'USDT (TRC20)';
+  const hireSummary = `Hired! Workroom ${orderCode} opened with live ${isHourly ? 'Hourly Screenshot & Time Tracker' : 'Contract Milestone Workspace'} and real-time chat.`;
+
+  const batch = writeBatch(db);
+
+  batch.set(doc(db, 'orders', orderId), {
+    orderCode,
+    serviceId: params.job.id.slice(0, 128),
+    serviceTitle: params.job.title.slice(0, 160),
+    serviceCategory: (params.job.category || 'Remote Job').slice(0, 80),
+    pricingModel: params.proposal.pricingModel,
+    packageTier: 'Standard',
+    quantity: qty,
+    unitPrice,
+    subtotal: totalAmount,
+    promoCode: '',
+    discountPercent: 0,
+    discountAmount: 0,
+    totalAmount,
+    customerName: params.job.posterName.slice(0, 140),
+    phone: params.settings.phone || '+92-300-0000000',
+    email: params.actor.email.slice(0, 160),
+    clientUid: params.job.posterUid.slice(0, 128),
+    customerEmail: params.actor.email.trim().toLowerCase().slice(0, 160),
+    requirements: `Remote Job ${params.job.jobCode} · Hired Freelancer: ${params.proposal.freelancerName} (${params.proposal.freelancerEmail}).\nCover Proposal: ${params.proposal.coverLetter.slice(0, 1200)}`,
+    paymentMethod: 'Crypto',
+    cryptoNetwork: network.slice(0, 60),
+    walletAddress: wallet.slice(0, 200),
+    txHash: `HIRED-${params.proposal.proposalCode}`,
+    attachmentName: '',
+    attachmentDataUrl: '',
+    status: 'In Progress',
+    adminNotes: `Hired via Remote Jobs Marketplace (${params.job.jobCode} / ${params.proposal.proposalCode})`,
+    convertedCustomerId: '',
+    convertedProjectId: '',
+    convertedInvoiceId: '',
+    jobId: params.job.id,
+    proposalId: params.proposal.id,
+    freelancerUid: params.proposal.freelancerUid,
+    freelancerName: params.proposal.freelancerName.slice(0, 120),
+    freelancerEmail: params.proposal.freelancerEmail.slice(0, 200),
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'job_proposals', params.proposal.id), {
+    status: 'Hired',
+    hiredOrderId: orderId,
+    lastMessageText: hireSummary.slice(0, 300),
+    lastMessageAtMs: nowMs,
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'job_proposals', params.proposal.id, 'messages', hireMsgId), {
+    proposalId: params.proposal.id,
+    jobId: params.job.id,
+    senderUid: params.actor.uid.slice(0, 128),
+    senderName: (params.actor.displayName || (params.isStaffActor ? 'NEXORA Admin' : 'Client')).trim().slice(0, 120),
+    senderRole: params.isStaffActor ? 'admin' : 'client',
+    messageType: 'system',
+    text: hireSummary,
+    createdAtMs: nowMs,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.update(doc(db, 'jobs', params.job.id), {
+    status: 'In Progress',
+    hiredProposalId: params.proposal.id,
+    hiredFreelancerUid: params.proposal.freelancerUid,
+    hiredOrderId: orderId,
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    if (params.isStaffActor) {
+      await logActivity(
+        params.actor,
+        'create',
+        'jobs',
+        `Hired ${params.proposal.freelancerName} on ${params.job.jobCode} and opened Workroom ${orderCode}`,
+        orderId,
+      );
+    }
+    return { orderId, orderCode };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `orders/${orderId}`);
   }
 }
 

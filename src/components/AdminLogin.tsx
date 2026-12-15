@@ -88,7 +88,15 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
         cred.user.displayName || 'Member',
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setError(
+          `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains, or create an account with email & password below.`,
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
